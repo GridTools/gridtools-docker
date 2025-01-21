@@ -64,7 +64,7 @@ jobs:
     needs: base
     strategy:
       matrix:
-        version: [17, 18, 19]
+        version: [10, 17, 18, 19]
     steps:
     - uses: actions/checkout@v2
     - name: Build
