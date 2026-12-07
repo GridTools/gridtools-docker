@@ -4,15 +4,14 @@ FROM ${REPOSITORY}:${BASE}
 LABEL maintainer="Felix Thaler <thaler@cscs.ch>"
 
 ARG CUDA_VERSION
-ENV CUDA_VERSION ${CUDA_VERSION}
+ENV CUDA_VERSION=${CUDA_VERSION}
 
-# from https://gitlab.com/nvidia/container-images/cuda/-/blob/master/dist/11.8.0/ubuntu2004/base/Dockerfile
-RUN apt-get update -qq && \
-    apt-key adv --fetch-keys http://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/3bf863cc.pub && \
-    echo "deb https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64 /" > /etc/apt/sources.list.d/cuda.list && \
-    rm -rf /var/lib/apt/lists/*
-
-RUN CUDA_VERSION_DASH=$(echo ${CUDA_VERSION} | sed 's/\./-/g') && \
+RUN . /etc/os-release && \
+    REPO="ubuntu$(echo ${VERSION_ID} | tr -d .)/$(uname -m | sed 's/aarch64/sbsa/')" && \
+    wget -q https://developer.download.nvidia.com/compute/cuda/repos/${REPO}/cuda-keyring_1.1-1_all.deb && \
+    dpkg -i cuda-keyring_1.1-1_all.deb && \
+    rm cuda-keyring_1.1-1_all.deb && \
+    CUDA_VERSION_DASH=$(echo ${CUDA_VERSION} | sed 's/\./-/g') && \
     apt-get update -qq && \
     DEBIAN_FRONTEND=noninteractive apt-get install -qq -y cuda-minimal-build-${CUDA_VERSION_DASH} libcurand-dev-${CUDA_VERSION_DASH} && \
     rm -rf /var/lib/apt/lists/*
