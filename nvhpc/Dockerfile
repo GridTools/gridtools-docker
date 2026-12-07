@@ -1,5 +1,6 @@
 ARG REPOSITORY
-FROM ${REPOSITORY}:base
+ARG BASE
+FROM ${REPOSITORY}:${BASE}
 LABEL maintainer="Felix Thaler <thaler@cscs.ch>"
 
 

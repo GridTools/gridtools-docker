@@ -10,27 +10,28 @@ on:
 env:
   DOCKER_BUILDKIT: 1
   CR_REPOSITORY: ghcr.io/gridtools/gridtools-base
+  BASE: base-ubuntu26.04
+  PUSH: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
 
-
+# Each job rebuilds its parent images locally (cheap with --cache-from), so pull requests,
+# which never push, can build the full chain.
 jobs:
   base:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v2
-    - name: Build
+    - uses: actions/checkout@v7
+    - name: Build base
       run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$BASE
         --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:base
-        --build-arg REPOSITORY=$CR_REPOSITORY
+        --tag $CR_REPOSITORY:$BASE
         base
     - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:base &&
+      if: env.PUSH == 'true'
+      run: |
+        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin
+        docker push $CR_REPOSITORY:$BASE
         docker logout ghcr.io
 
   gcc:
@@ -38,25 +39,30 @@ jobs:
     needs: base
     strategy:
       matrix:
-        version: [9, 10, 11, 12, 13, 14]
+        version: [15]
     steps:
-    - uses: actions/checkout@v2
-    - name: Build
+    - uses: actions/checkout@v7
+    - name: Build base
       run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$BASE
+        --tag $CR_REPOSITORY:$BASE
+        base
+    - name: Build gcc-${{ matrix.version }}
+      run: >
+        docker build --progress=plain
         --cache-from $CR_REPOSITORY:gcc-${{ matrix.version }}
         --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:gcc-${{ matrix.version }}
         --build-arg REPOSITORY=$CR_REPOSITORY
+        --build-arg BASE=$BASE
         --build-arg GCC_VERSION=${{ matrix.version }}
+        --tag $CR_REPOSITORY:gcc-${{ matrix.version }}
         gcc
     - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:gcc-${{ matrix.version }} &&
+      if: env.PUSH == 'true'
+      run: |
+        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin
+        docker push $CR_REPOSITORY:gcc-${{ matrix.version }}
         docker logout ghcr.io
 
   clang:
@@ -64,25 +70,76 @@ jobs:
     needs: base
     strategy:
       matrix:
-        version: [17, 18, 19]
+        version: [20, 21, 22, 23]
     steps:
-    - uses: actions/checkout@v2
-    - name: Build
+    - uses: actions/checkout@v7
+    - name: Build base
       run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$BASE
+        --tag $CR_REPOSITORY:$BASE
+        base
+    - name: Build clang-${{ matrix.version }}
+      run: >
+        docker build --progress=plain
         --cache-from $CR_REPOSITORY:clang-${{ matrix.version }}
         --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:clang-${{ matrix.version }}
         --build-arg REPOSITORY=$CR_REPOSITORY
+        --build-arg BASE=$BASE
         --build-arg CLANG_VERSION=${{ matrix.version }}
+        --tag $CR_REPOSITORY:clang-${{ matrix.version }}
         clang
     - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
+      if: env.PUSH == 'true'
+      run: |
+        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin
+        docker push $CR_REPOSITORY:clang-${{ matrix.version }}
+        docker logout ghcr.io
+
+  cuda:
+    runs-on: ubuntu-latest
+    needs: [gcc, clang]
+    strategy:
+      matrix:
+        include:
+          - {compiler: gcc, version: 15, cuda: "13.3"}
+          - {compiler: gcc, version: 15, cuda: "13.5"}
+          - {compiler: clang, version: 22, cuda: "13.5"}
+    env:
+      HOST: ${{ matrix.compiler }}-${{ matrix.version }}
+      TAG: ${{ matrix.compiler }}-${{ matrix.version }}-cuda-${{ matrix.cuda }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Build base
       run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:clang-${{ matrix.version }} &&
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$BASE
+        --tag $CR_REPOSITORY:$BASE
+        base
+    - name: Build ${{ env.HOST }}
+      run: >
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$HOST
+        --build-arg REPOSITORY=$CR_REPOSITORY
+        --build-arg BASE=$BASE
+        --build-arg ${{ matrix.compiler == 'gcc' && 'GCC_VERSION' || 'CLANG_VERSION' }}=${{ matrix.version }}
+        --tag $CR_REPOSITORY:$HOST
+        ${{ matrix.compiler }}
+    - name: Build ${{ env.TAG }}
+      run: >
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$TAG
+        --build-arg BUILDKIT_INLINE_CACHE=1
+        --build-arg REPOSITORY=$CR_REPOSITORY
+        --build-arg BASE=$HOST
+        --build-arg CUDA_VERSION=${{ matrix.cuda }}
+        --tag $CR_REPOSITORY:$TAG
+        cuda
+    - name: Push
+      if: env.PUSH == 'true'
+      run: |
+        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin
+        docker push $CR_REPOSITORY:$TAG
         docker logout ghcr.io
 
   nvhpc:
@@ -90,236 +147,32 @@ jobs:
     needs: base
     strategy:
       matrix:
-        version: [24.5, 24.11]
+        version: ["26.11"]
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v7
     - name: Free Disk Space (Ubuntu)
-      uses: jlumbroso/free-disk-space@main
+      uses: jlumbroso/free-disk-space@v2.0.0
       with:
-        # this might remove tools that are actually needed,
-        # if set to "true" but frees about 6 GB
         tool-cache: false
-    - name: Build
+    - name: Build base
       run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
+        docker build --progress=plain
+        --cache-from $CR_REPOSITORY:$BASE
+        --tag $CR_REPOSITORY:$BASE
+        base
+    - name: Build nvhpc-${{ matrix.version }}
+      run: >
+        docker build --progress=plain
         --cache-from $CR_REPOSITORY:nvhpc-${{ matrix.version }}
         --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:nvhpc-${{ matrix.version }}
         --build-arg REPOSITORY=$CR_REPOSITORY
+        --build-arg BASE=$BASE
         --build-arg NVHPC_VERSION=${{ matrix.version }}
+        --tag $CR_REPOSITORY:nvhpc-${{ matrix.version }}
         nvhpc
     - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:nvhpc-${{ matrix.version }} &&
-        docker logout ghcr.io
-
-  cuda:
-    runs-on: ubuntu-latest
-    needs: [gcc, clang, parmetis]
-    strategy:
-      matrix:
-        base: [gcc-10, gcc-12, gcc-13, clang-10, clang-17, gcc-9-ucx-mpi-atlas-parmetis]
-        version: [11.8, 12.2, 12.3, 12.4, 12.5]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-cuda-${{ matrix.version }}
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-cuda-${{ matrix.version }}
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        --build-arg CUDA_VERSION=${{ matrix.version }}
-        cuda
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-cuda-${{ matrix.version }} &&
-        docker logout ghcr.io
-
-  hip:
-    runs-on: ubuntu-latest
-    needs: [base]
-    strategy:
-      matrix:
-        base: [base]
-        version: ["6.2.2"]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Free Disk Space (Ubuntu)
-      uses: jlumbroso/free-disk-space@main
-      with:
-        # this might remove tools that are actually needed,
-        # if set to "true" but frees about 6 GB
-        tool-cache: false
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-rocm-${{ matrix.version }}
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-rocm-${{ matrix.version }}
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        --build-arg ROCM_VERSION=${{ matrix.version }}
-        hip
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-rocm-${{ matrix.version }} &&
-        docker logout ghcr.io
-
-  hpx:
-    runs-on: ubuntu-latest
-    needs: gcc
-    strategy:
-      matrix:
-        base: [gcc-10]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-hpx
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-hpx
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        --build-arg HPX_TAG=1.5.1
-        hpx
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-hpx &&
-        docker logout ghcr.io
-
-  ucx:
-    runs-on: ubuntu-latest
-    needs: gcc
-    strategy:
-      matrix:
-        base: [gcc-9]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-ucx
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-ucx
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        --build-arg UCX_VERSION=1.10.1
-        ucx
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-ucx &&
-        docker logout ghcr.io
-
-  mpi:
-    runs-on: ubuntu-latest
-    needs: ucx
-    strategy:
-      matrix:
-        base: [gcc-9-ucx]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
-        --cache-from $CR_REPOSITORY:gcc-9
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-mpi
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-mpi
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        --build-arg MPI_VERSION=4.1
-        --build-arg MPI_VERSION_FULL=4.1.1
-        mpi
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-mpi &&
-        docker logout ghcr.io
-
-  atlas:
-    runs-on: ubuntu-latest
-    needs: [gcc, mpi]
-    strategy:
-      matrix:
-        base: [gcc-9, gcc-9-ucx-mpi]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-atlas
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-atlas
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        atlas
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-atlas &&
-        docker logout ghcr.io
-
-  parmetis:
-    runs-on: ubuntu-latest
-    needs: atlas
-    strategy:
-      matrix:
-        base: [gcc-9-ucx-mpi-atlas]
-    steps:
-    - uses: actions/checkout@v2
-    - name: Build
-      run: >
-        docker build
-        --progress=plain
-        --cache-from $CR_REPOSITORY:base
-        --cache-from $CR_REPOSITORY:gcc-9
-        --cache-from $CR_REPOSITORY:gcc-9-ucx
-        --cache-from $CR_REPOSITORY:gcc-9-ucx-mpi
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}
-        --cache-from $CR_REPOSITORY:${{ matrix.base }}-parmetis
-        --build-arg BUILDKIT_INLINE_CACHE=1
-        --tag $CR_REPOSITORY:${{ matrix.base }}-parmetis
-        --build-arg REPOSITORY=$CR_REPOSITORY
-        --build-arg BASE=${{ matrix.base }}
-        --build-arg PARMETIS_VERSION=4.0.3
-        parmetis
-    - name: Push
-      if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.repository == 'GridTools/gridtools-docker' }}
-      run: >
-        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin &&
-        docker push $CR_REPOSITORY:${{ matrix.base }}-parmetis &&
+      if: env.PUSH == 'true'
+      run: |
+        echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin
+        docker push $CR_REPOSITORY:nvhpc-${{ matrix.version }}
         docker logout ghcr.io
